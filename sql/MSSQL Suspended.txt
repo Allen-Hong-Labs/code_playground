@@ -1,0 +1,139 @@
+// 查 OBJCT ID
+	SELECT SCHEMA_NAME(t.schema_id) TableSchema, t.name TableName, i.name IndexName
+	FROM sys.partitions p
+	INNER JOIN sys.tables t ON p.object_id = t.object_id
+	LEFT OUTER JOIN sys.indexes i ON p.object_id = i.object_id AND p.index_id = i.index_id
+	WHERE p.hobt_id = 72057594057326592
+
+// 查高佔用
+WITH events_cte AS (
+    SELECT
+        DATEADD(mi,
+        DATEDIFF(mi, GETUTCDATE(), CURRENT_TIMESTAMP),
+        xevents.event_data.value('(event/@timestamp)[1]',
+           'datetime2')) AS [event_time] ,
+        xevents.event_data.query('(event[@name="blocked_process_report"]/data[@name="blocked_process"]/value/blocked-process-report)[1]')
+            AS blocked_process_report,
+        xevents.event_data.value('(event[@name="blocked_process_report"]/data[@name="blocked_process"]/value/blocked-process-report/blocking-process/process/@spid)[1]', 'int') AS blocking_spid,
+        xevents.event_data.value('(event[@name="blocked_process_report"]/data[@name="blocked_process"]/value/blocked-process-report/blocking-process/process/@waitresource)[1]', 'nvarchar(max)') AS wait_resource
+    FROM    sys.fn_xe_file_target_read_file 
+        ('C:\Program Files\Microsoft SQL Server\MSSQL16.MSSQLSERVER\MSSQL\DATA\blocked_process*.xel',
+         'C:\Program Files\Microsoft SQL Server\MSSQL16.MSSQLSERVER\MSSQL\DATA\blocked_process*.xem',
+         null, null) 
+        CROSS APPLY (SELECT CAST(event_data AS XML) AS event_data) as xevents
+)
+SELECT
+    [event_time],
+    blocked_process_report,
+    blocking_spid,
+    wait_resource
+FROM events_cte
+WHERE blocked_process_report.value('(blocked-process-report[@monitorLoop])[1]', 'nvarchar(max)') IS NOT NULL
+ORDER BY [event_time] DESC ;
+
+// 不知道是什麼
+WITH events_cte AS (
+    SELECT
+        DATEADD(mi,
+        DATEDIFF(mi, GETUTCDATE(), CURRENT_TIMESTAMP),
+        xevents.event_data.value('(event/@timestamp)[1]',
+           'datetime2')) AS [event_time] ,
+        xevents.event_data.query('(event[@name="blocked_process_report"]/data[@name="blocked_process"]/value/blocked-process-report)[1]')
+            AS blocked_process_report
+    FROM    sys.fn_xe_file_target_read_file 
+        ('C:\Program Files\Microsoft SQL Server\MSSQL16.MSSQLSERVER\MSSQL\DATA\blocked_process*.xel',
+         'C:\Program Files\Microsoft SQL Server\MSSQL16.MSSQLSERVER\MSSQL\DATA\blocked_process*.xem',
+         null, null) 
+        CROSS APPLY (SELECT CAST(event_data AS XML) AS event_data) as xevents
+)
+SELECT
+    [event_time],
+    blocked_process_report
+FROM events_cte
+WHERE blocked_process_report.value('(blocked-process-report[@monitorLoop])[1]', 'nvarchar(max)') IS NOT NULL
+ORDER BY [event_time] DESC ;
+
+
+// 其他
+sp_who2
+GO
+
+DBCC INPUTBUFFER(101);
+GO
+
+KILL 101
+GO
+
+SELECT 
+    sp.spid,
+    sp.status,
+    sp.loginame,
+    sp.hostname,
+    sp.dbid,
+    sp.cmd,
+    sp.cpu,
+    sp.physical_io,
+    sp.memusage,
+    sp.blocked,
+    sp.waittype,
+    sp.waittime,
+    sp.lastwaittype,
+    sp.waitresource,
+    sp.program_name,
+    r.start_time,
+    r.command,
+    r.sql_handle,
+    t.text AS sql_text
+FROM 
+    sys.sysprocesses sp
+JOIN 
+    sys.dm_exec_requests r ON sp.spid = r.session_id
+CROSS APPLY 
+    sys.dm_exec_sql_text(r.sql_handle) t
+ORDER BY 
+    r.start_time DESC;
+
+
+
+// 查詢佔用
+SELECT 
+text,wait_time, *
+FROM 
+    sys.dm_exec_requests er
+CROSS APPLY 
+    sys.dm_exec_sql_text(er.sql_handle) AS st
+OUTER APPLY 
+    sys.dm_exec_query_plan(er.plan_handle) AS qp
+ORDER BY start_time
+
+
+// 查詢高成本
+SELECT
+    TOP 10 [Average IO] = (total_logical_reads + total_logical_writes) / qs.execution_count,
+    [Total IO] = (total_logical_reads + total_logical_writes),
+    [Execution
+count
+] = qs.execution_count,
+    [Individual
+Query
+] = SUBSTRING (
+        qt.text,
+        qs.statement_start_offset / 2,
+        (
+            CASE
+                WHEN qs.statement_end_offset = -
+1 THEN LEN (CONVERT (NVARCHAR (MAX), qt.text)) * 2
+                ELSE qs.statement_end_offset
+            END - qs.statement_start_offset
+        ) / 2
+    ),
+    [
+Parent
+Query
+] = qt.text,
+    DatabaseName = DB_NAME(qt.dbid)
+FROM
+    sys.dm_exec_query_stats qs
+    CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) as qt
+ORDER BY
+    [Average IO] DESC;
